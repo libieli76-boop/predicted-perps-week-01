@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Conservative predicted.gg crypto-perps paper bot (make.fun predicted-perps-week-01).
+"""Aggressive predicted.gg crypto-perps paper bot (make.fun predicted-perps-week-01).
 
-Strategy (Claude brief): small slow trend-following on BTC/ETH/SOL perps,
-mostly cash. EMA12>EMA48 and 24h return>+1% -> long; inverse -> short.
-Stop -2%, take-profit +3%, EMA flip or 24h max hold exits.
-Per-symbol 7% equity, total exposure <=20%, leverage <=1x (notional sizing).
-Daily loss -0.5% halts to next UTC day; peak drawdown -1.5% stops signals;
+Strategy: trend-following on BTC/ETH/SOL perps. EMA12>EMA48 and
+24h return>+1% -> long; inverse -> short.
+Stop -4%, take-profit +5%, EMA flip or 72h max hold exits.
+Per-symbol 30% equity, total exposure <=90%, leverage <=1x (notional sizing).
+Daily loss -3% halts to next UTC day; peak drawdown -5% stops signals;
 +0.75% halves size, +1.5% stops signals (lock profit).
 Threshold fills: cumulative targets by UTC date; if behind at 20:00 UTC,
 one 1%-equity BTC probe trade, closed after 1h, to reach >=10 fills.

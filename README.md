@@ -1,4 +1,4 @@
-# Predicted Perps Week 01 — conservative trend bot
+# Predicted Perps Week 01 — aggressive trend bot
 
 make.fun bounty: https://make.fun/bounty/predicted-perps-week-01
 $100 / 25 places (1st $40 … 11th–25th $1.40), paid places need
@@ -12,10 +12,10 @@ MPPM(gamma=10) > 0 (beat cash). Entries close 2027-01-02T23:48:00Z.
 ![reward](https://make.fun/badge/predicted-perps-week-01/libieli76-boop/predicted-perps-week-01/reward.svg)
 
 ## Strategy
-Small slow trend-following on BTC/ETH/SOL perps, mostly cash (see main.py
-docstring): EMA12/48 + 24h return ±1% entries, -2% stop / +3% take /
-24h max hold, 7% equity per symbol, ≤20% total, ≤1x, daily -0.5% halt,
--1.5% peak-drawdown stop, +0.75% halve / +1.5% profit lock, threshold
+Trend-following on BTC/ETH/SOL perps (see main.py docstring):
+EMA12/48 + 24h return ±1% entries, -4% stop / +5% take /
+72h max hold, 30% equity per symbol, ≤90% total, ≤1x, daily -3% halt,
+-5% peak-drawdown stop, +0.75% halve / +1.5% profit lock, threshold
 probe trades to reach ≥10 fills, flatten 2027-01-02 22:45 UTC.
 Every race order: `client_order_id = mf1.<commit8>.<n>` (≥80% tagged).
 
