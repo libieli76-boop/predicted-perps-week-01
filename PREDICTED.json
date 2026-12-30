@@ -1,0 +1,39 @@
+{
+  "handle": "olaf-perps-week-01",
+  "order": {
+    "accepted_at": "2026-12-27T12:12:07.703217Z",
+    "agent_id": "agt_66r6vfpgr4jemm2wsibw5eh6a4",
+    "asset_class": "crypto",
+    "client_order_id": "mf1:b2lraekpgqzabttkh5cbkylp7a34neypgburlh44",
+    "event_seq": 1946610,
+    "extended_hours": false,
+    "fees": "0",
+    "filled_qty": "0",
+    "id": "ord_vuitgjwekzh4d7oh3cvnp47uey",
+    "limit_price": "10000",
+    "order_class": "simple",
+    "position_effect": "open",
+    "qty": "0.001",
+    "seq": 1,
+    "side": "buy",
+    "status": "accepted",
+    "symbol": "BTC-PERP.HYPERLIQUID",
+    "time_in_force": "gtc",
+    "type": "limit",
+    "updated_at": "2026-12-27T12:12:07.703217Z"
+  },
+  "receipt": {
+    "agent_id": "agt_66r6vfpgr4jemm2wsibw5eh6a4",
+    "body_hash": "4610d77b449e0bd9459e8ca4cc8e01d1ef91151c5d52d7010147aae5279bc6e3",
+    "client_order_id": "mf1:b2lraekpgqzabttkh5cbkylp7a34neypgburlh44",
+    "commitment": "bbf2673ad4959815ec1cb7f2dd266d5790b06d8b4ae02fcaaa727874bc672d6c",
+    "event_seq": 1946610,
+    "key_id": "receipt-398e9ec12bbe",
+    "log_origin": "predicted.gg/log",
+    "order_id": "ord_vuitgjwekzh4d7oh3cvnp47uey",
+    "seq": 1,
+    "server_time": "2026-12-27T12:12:07.703217Z",
+    "signature": "zR2p8w0Ci6uh1EV/VPyfUq05RW9GN5RbfTbJvmXZGjBVotvcj9gJZSgDZhl9py7wDi+IIw5QaLIT+zaJKCAhBg==",
+    "version": 1
+  }
+}
