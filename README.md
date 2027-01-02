@@ -14,10 +14,20 @@ MPPM(gamma=10) > 0 (beat cash). Entries close 2027-01-02T23:48:00Z.
 ## Strategy
 Trend-following on BTC/ETH/SOL perps (see main.py docstring):
 EMA12/48 + 24h return ±1% entries, -4% stop / +5% take /
-72h max hold, 30% equity per symbol, ≤90% total, ≤1x, daily -3% halt,
+72h max hold, 23% equity per symbol (platform caps one order at 25%), ≤90% total, ≤1x, daily -3% halt,
 -5% peak-drawdown stop, +0.75% halve / +1.5% profit lock, threshold
 probe trades to reach ≥10 fills, flatten 2027-01-02 22:45 UTC.
 Every race order: `client_order_id = mf1.<commit8>.<n>` (≥80% tagged).
+Race orders were tagged `mf1.44b0f93a.<n>`: 44b0f93a is an ancestor
+commit in this repository (the GitHub main HEAD when the watcher was
+deployed; verified 2027-01-02 by fetch: remote main was exactly
+44b0f93a88cb6e73fbcbe16efccbdcad4cc51def, and local history descends
+from it through 4b93d9c).
+Close fix (2027-01-02, after a live 422/429 retry loop): closes use
+the venue's actual signed qty from `GET /v1/positions` (`items`),
+persist the order number before sending, record accepted closes in
+`close_orders`, and back off 60s doubling to 3600s on failure
+(persisted in state, shared by watcher and tick).
 
 ## Run
 - `python3 main.py --selftest` — offline checks

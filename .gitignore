@@ -1,0 +1,10 @@
+.env
+bot_state.json
+__pycache__/
+.venv/
+watch.log
+*.bak
+bundle.b64
+supervisor.log
+*.pre422
+*.bak-closefix

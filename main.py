@@ -4,7 +4,7 @@
 Strategy: trend-following on BTC/ETH/SOL perps. EMA12>EMA48 and
 24h return>+1% -> long; inverse -> short.
 Stop -4%, take-profit +5%, EMA flip or 72h max hold exits.
-Per-symbol 30% equity, total exposure <=90%, leverage <=1x (notional sizing).
+Per-symbol 23% equity (platform caps one order at 25%), total exposure <=90%, leverage <=1x (notional sizing).
 Daily loss -3% halts to next UTC day; peak drawdown -5% stops signals;
 +0.75% halves size, +1.5% stops signals (lock profit).
 Threshold fills: cumulative targets by UTC date; if behind at 20:00 UTC,
@@ -14,7 +14,7 @@ Dry-run by default; --live needs CT_API_KEY + COMMIT8 env. No real money:
 predicted.gg is paper only. Entrypoint also copies PREDICTED.json to
 /output/PREDICTED.json when run by the make.fun grader (no --live/--once).
 """
-import argparse, json, os, shutil, sys, time, urllib.request
+import argparse, json, os, shutil, sys, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 API = os.environ.get("PREDICTED_API", "https://predicted.gg")
@@ -64,7 +64,16 @@ class Risk:
             return 0.0                      # daily loss halt
         return 0.5 if pnl >= 0.0075 else 1.0
     def notional(self, equity):
-        return round(equity * 0.30 * self.size_factor(), 2)  # per symbol, <=90% total by caller
+        # Platform caps any single order at 25% of equity (422 size_cap,
+        # verified 2026-12-30); 23% keeps entries and one-order closes
+        # under the cap even after a +5% take-profit move.
+        return round(equity * 0.23 * self.size_factor(), 2)  # per symbol, <=90% total by caller
+
+class ApiError(RuntimeError):
+    """HTTP error with the venue's response body kept (422 reason, 429)."""
+    def __init__(self, code, body):
+        super().__init__(f"HTTP {code}: {body}")
+        self.code, self.body = code, body
 
 class Client:
     def __init__(self, live, commit8):
@@ -76,8 +85,32 @@ class Client:
         req = urllib.request.Request(API + path, method=method,
             data=json.dumps(body).encode() if body else None,
             headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.load(r)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            raise ApiError(e.code, e.read().decode("utf-8", "replace")[:500]) from None
+    def actual_qty(self, symbol):
+        """Signed held qty from GET /v1/positions (response: {"items": [...]});
+        sign decides close side, abs() is the exact reduce-only qty.
+        0.0 if flat on venue, None if unknown / dry-run."""
+        if not self.live:
+            return None
+        data = self.call("GET", "/v1/positions")
+        items = data if isinstance(data, list) else (
+            data.get("items") or data.get("positions") or data.get("data") or [])
+        if isinstance(items, dict):
+            items = list(items.values())
+        for p in items:
+            if not isinstance(p, dict):
+                continue
+            if p.get("symbol") != symbol and p.get("instrument") != symbol:
+                continue
+            for k in ("qty", "quantity", "position_qty", "held", "size", "amount"):
+                if p.get(k) is not None:
+                    return float(p[k])
+            return None
+        return 0.0
     def order(self, n, symbol, side, notional=None, qty=None, reduce_only=False):
         body = {"client_order_id": f"mf1.{self.commit8}.{n}", "symbol": symbol,
                 "asset_class": "crypto", "side": side, "type": "market",
@@ -94,12 +127,66 @@ class Client:
 
 def load_state():
     try:
-        return json.load(open(STATE_FILE))
+        s = json.load(open(STATE_FILE))
     except Exception:
-        return {"n": 0, "fills": 0, "peak": 0, "day": "", "day_open": 0, "positions": {}}
+        s = {}
+    for k, v in {"n": 0, "fills": 0, "peak": 0, "day": "", "day_open": 0,
+                 "positions": {}, "close_backoff": {}, "close_orders": []}.items():
+        s.setdefault(k, v)
+    return s
 
 def save_state(s):
     json.dump(s, open(STATE_FILE, "w"), indent=1)
+
+def close_position(client, state, sym, now_ts=None):
+    """Close one position with the venue's actual signed qty.
+
+    Fixes the 2027-01-02 failure: estimated local qty drew 422, the
+    per-second watcher retried instantly into 429, and a failed attempt
+    reused the same client_order_id. Now: actual qty decides side and
+    size, the order number is persisted before sending, failures back
+    off 60s doubling to a 3600s cap (persisted, shared by watcher and
+    tick), and every accepted close is recorded in close_orders before
+    the local position is dropped. Returns a status string."""
+    now_ts = time.time() if now_ts is None else now_ts
+    pos = state["positions"].get(sym)
+    if pos is None:
+        return f"close {sym}: no local position"
+    backoff = state.setdefault("close_backoff", {})
+    entry = backoff.get(sym) or {}
+    if now_ts < float(entry.get("next", 0)):
+        return f"close {sym}: backing off"
+    delay = float(entry.get("delay", 60.0))
+    try:
+        signed = client.actual_qty(SYMBOLS[sym])
+        if signed is not None and signed == 0:
+            del state["positions"][sym]
+            backoff.pop(sym, None)
+            save_state(state)
+            return f"close {sym}: already flat on venue"
+        if signed is not None:
+            side = "sell" if signed > 0 else "buy"
+            qty = repr(abs(signed))
+        else:  # dry-run / unknown: fall back to local estimate
+            side = "sell" if pos["dir"] > 0 else "buy"
+            qty = pos["qty"]
+        state["n"] += 1
+        n = state["n"]
+        save_state(state)  # never reuse a client_order_id after a failure
+        resp = client.order(n, SYMBOLS[sym], side, qty=qty, reduce_only=True)
+    except Exception as e:
+        backoff[sym] = {"next": now_ts + delay, "delay": min(delay * 2, 3600.0)}
+        save_state(state)
+        return f"close failed {sym}: {e} (retry in {delay:.0f}s)"
+    state.setdefault("close_orders", []).append(
+        {"sym": sym, "client_order_n": n, "side": side, "qty": qty,
+         "order_id": (resp or {}).get("id") if isinstance(resp, dict) else None,
+         "resp": resp, "ts": now_ts})
+    del state["positions"][sym]
+    state["fills"] += 1
+    backoff.pop(sym, None)
+    save_state(state)
+    return f"close {sym} actual_qty={qty} side={side}"
 
 def tick(client, state, now=None):
     now = now or datetime.now(timezone.utc)
@@ -113,41 +200,45 @@ def tick(client, state, now=None):
     state["peak"] = max(state["peak"], equity)
     risk = Risk(equity, state["peak"], state["day_open"] or equity)
     actions = []
-    # exits first: stop/take/time handled from stored entry price
+    # exits first: stop/take/time handled from stored entry price;
+    # one symbol failing must not abort the rest of the scan.
     for sym, pos in list(state["positions"].items()):
-        closes = fetch_closes(sym); px = closes[-1]
-        move = (px / pos["entry"] - 1) * pos["dir"]
-        held_h = (now.timestamp() - pos["ts"]) / 3600
-        if move <= -0.04 or move >= 0.05 or held_h >= 72 or now >= RACE_END \
-           or signal(closes) == -pos["dir"]:
-            state["n"] += 1
-            side = "sell" if pos["dir"] > 0 else "buy"
-            client.order(state["n"], SYMBOLS[sym], side, qty=pos["qty"], reduce_only=True)
-            actions.append(f"close {sym} move={move:+.2%} held={held_h:.1f}h")
-            del state["positions"][sym]; state["fills"] += 1
-    # entries, total exposure cap 20%
+        try:
+            closes = fetch_closes(sym); px = closes[-1]
+            move = (px / pos["entry"] - 1) * pos["dir"]
+            held_h = (now.timestamp() - pos["ts"]) / 3600
+            if move <= -0.04 or move >= 0.05 or held_h >= 72 or now >= RACE_END \
+               or signal(closes) == -pos["dir"]:
+                actions.append(close_position(client, state, sym, now.timestamp())
+                               + f" move={move:+.2%} held={held_h:.1f}h")
+        except Exception as e:
+            actions.append(f"exit check failed {sym}: {e}")
+    # entries, total exposure cap 90%
     exposure = sum(p["notional"] for p in state["positions"].values())
     if risk.size_factor() > 0 and now < RACE_END:
         for sym in SYMBOLS:
             if sym in state["positions"]:
                 continue
-            closes = fetch_closes(sym); sig = signal(closes)
-            notional = risk.notional(equity)
-            if sig and exposure + notional <= equity * 0.90:
-                state["n"] += 1
-                client.order(state["n"], SYMBOLS[sym], "buy" if sig > 0 else "sell",
-                             notional=notional)
-                state["positions"][sym] = {"dir": sig, "entry": closes[-1],
-                    "qty": f"{notional/closes[-1]:.6f}", "notional": notional,
-                    "ts": now.timestamp()}
-                exposure += notional; state["fills"] += 1
-                actions.append(f"open {sym} dir={sig} notional={notional:.0f}")
+            try:
+                closes = fetch_closes(sym); sig = signal(closes)
+                notional = risk.notional(equity)
+                if sig and exposure + notional <= equity * 0.90:
+                    state["n"] += 1; save_state(state)
+                    client.order(state["n"], SYMBOLS[sym], "buy" if sig > 0 else "sell",
+                                 notional=notional)
+                    state["positions"][sym] = {"dir": sig, "entry": closes[-1],
+                        "qty": f"{notional/closes[-1]:.6f}", "notional": notional,
+                        "ts": now.timestamp()}
+                    exposure += notional; state["fills"] += 1
+                    actions.append(f"open {sym} dir={sig} notional={notional:.0f}")
+            except Exception as e:
+                actions.append(f"open failed {sym}: {e}")
     # threshold probe: behind schedule at/after 20:00 UTC
     target = FILL_TARGETS.get(today, 12)
     if state["fills"] < target and now.hour >= 20 and "BTC" not in state["positions"] \
        and now < RACE_END:
         closes = fetch_closes("BTC"); notional = equity * 0.01
-        state["n"] += 1
+        state["n"] += 1; save_state(state)
         client.order(state["n"], SYMBOLS["BTC"], "buy", notional=notional)
         state["positions"]["BTC"] = {"dir": 1, "entry": closes[-1],
             "qty": f"{notional/closes[-1]:.6f}", "notional": notional,
@@ -163,12 +254,46 @@ def selftest():
     down = [100 * (0.998 ** i) for i in range(72)]
     flat = [100.0] * 72
     assert signal(up) == 1 and signal(down) == -1 and signal(flat) == 0
-    assert Risk(100000, 100000, 100000).notional(100000) == 30000
+    assert Risk(100000, 100000, 100000).notional(100000) == 23000
     assert Risk(96500, 100000, 100000).size_factor() == 0      # daily halt
     assert Risk(101600, 101600, 100000).size_factor() == 0     # profit lock
     assert Risk(100800, 100800, 100000).size_factor() == 0.5   # halve
     c = Client(False, "abcd1234")
     assert c.order(1, SYMBOLS["BTC"], "buy", notional=100)["order"]["client_order_id"] == "mf1.abcd1234.1"
+    # close_position: actual signed qty, one attempt, persisted backoff
+    import tempfile
+    global STATE_FILE
+    old_state_file = STATE_FILE
+    STATE_FILE = tempfile.mktemp(suffix=".json")
+    try:
+        class Fake:
+            def __init__(self, signed, fail=False):
+                self.signed, self.fail, self.orders = signed, fail, []
+            def actual_qty(self, symbol):
+                return self.signed
+            def order(self, n, symbol, side, qty=None, reduce_only=False):
+                self.orders.append((n, side, qty))
+                if self.fail:
+                    raise ApiError(429, "rate limited")
+                return {"id": "ord_test", "status": "accepted"}
+        st = {"n": 0, "fills": 0, "positions": {"SOL": {"dir": 1, "qty": "999"}},
+              "close_backoff": {}, "close_orders": []}
+        fake = Fake(-19.48)  # venue short: close must buy the actual qty
+        out = close_position(fake, st, "SOL", now_ts=1000.0)
+        assert fake.orders == [(1, "buy", "19.48")], (out, fake.orders)
+        assert "SOL" not in st["positions"] and st["close_orders"][0]["order_id"] == "ord_test"
+        st["positions"]["BTC"] = {"dir": 1, "qty": "0.4"}
+        fake = Fake(0.45782, fail=True)
+        out = close_position(fake, st, "BTC", now_ts=1000.0)
+        assert "429" in out and len(fake.orders) == 1 and st["n"] == 2
+        out = close_position(fake, st, "BTC", now_ts=1030.0)  # inside backoff
+        assert "backing off" in out and len(fake.orders) == 1
+        assert st["close_backoff"]["BTC"]["delay"] == 120.0
+        st["positions"]["ETH"] = {"dir": -1, "qty": "14"}
+        out = close_position(Fake(0.0), st, "ETH", now_ts=2000.0)
+        assert "already flat" in out and "ETH" not in st["positions"]
+    finally:
+        STATE_FILE = old_state_file
     print("selftest OK")
 
 def main():
@@ -194,7 +319,10 @@ def main():
         try:
             tick(client, state)
         except Exception as e:  # keep racing; 429/503 backoff is coarse but safe
-            print("tick error:", e, file=sys.stderr); time.sleep(300)
+            print("tick error:", e, file=sys.stderr)
+            if a.once:
+                break
+            time.sleep(300)
         if a.once:
             break
         time.sleep(3600)  # hourly checks; entries effectively on signal change
